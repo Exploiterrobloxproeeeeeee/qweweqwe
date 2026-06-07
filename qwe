@@ -1,0 +1,327 @@
+local localCharacter = game.Players.LocalPlayer.Character
+local localRightArm = localCharacter:FindFirstChild("Right Arm")
+local localLeftArm = localCharacter:FindFirstChild("Left Arm")
+local vrService = game:GetService("VRService")
+local gunammo = 0
+local reloading = false
+local lastMagEject = 0
+
+function getHeldGun(handStr)
+	if vrService.VREnabled then
+		local arms = handStr == "Left" and {localLeftArm} or handStr == "Right" and {localRightArm} or {localRightArm, localLeftArm}
+		for _, arm in ipairs(arms) do
+			if arm then
+				local held = arm:FindFirstChild("Hold")
+				if held and held:IsA("Weld") and held.Part1 then
+					local grip = held.Part1
+					if grip then
+						local gun = grip:FindFirstAncestorWhichIsA("Model")
+						if gun and gun:FindFirstChild("Config") and gun.Name ~= "Mag" then
+							return gun
+						end
+					end
+				end
+			end
+		end
+	else
+		local gunTool = localCharacter:FindFirstChildWhichIsA("Tool")
+		if gunTool then
+			local gunModel = gunTool:FindFirstChildWhichIsA("Model")
+			if gunModel and gunModel:FindFirstChild("Config") then
+				return gunModel
+			end
+		end		
+	end
+	return nil
+end
+
+function reload()
+	local gun = getHeldGun()
+	if not gun then return end
+	local events = gun:FindFirstChild("Events")
+	if not events then return end
+	local magEject = events:FindFirstChild("MagEject")
+	local magInsert = events:FindFirstChild("MagInsert")
+	local reloadedEvent = events:FindFirstChild("Reloaded")
+	if not (magEject and magInsert) then return end
+	local config = gun:FindFirstChild("Config")
+	if not config then return end
+	local magSize = config:FindFirstChild("MagSize")
+	if not magSize then return end
+	local clip = gun:GetAttribute("Clip")
+	local consumeMag = config:FindFirstChild("ConsumeMag") and config.ConsumeMag.Value
+	local parts = gun:FindFirstChild("Parts")
+	if not parts then return end
+	local mag = parts:FindFirstChild("Mag")
+	if not mag then return end
+	if mag:GetAttribute("Debounce") then return end
+	local magOverride = config:FindFirstChild("MagOverride")
+	if magOverride and magOverride.Value and clip > 0 then return end
+
+	if vrService.VREnabled then
+		if tick() - lastReloadTime < 0.3 then
+			return
+		end
+		lastReloadTime = tick()
+
+		local magEjection = config:FindFirstChild("MagEjection") and config.MagEjection.Value
+		if not magEjection then return end
+
+		local rightArm = localCharacter:FindFirstChild("Right Arm")
+		local leftArm = localCharacter:FindFirstChild("Left Arm")
+		local freeHand = nil
+
+		if not getHeldGun("Right") then
+			freeHand = rightArm
+		elseif not getHeldGun("Left") then
+			freeHand = leftArm
+		end
+
+		if not freeHand then
+			return
+		end
+
+		local gunType = gun:GetAttribute("Type")
+		if gunType == "Revolver" then
+			local bolt = parts:FindFirstChild("Bolt")
+			if bolt and bolt:FindFirstChild("Weld") then
+				if tick() - lastReloadTime < 0.3 then
+					return
+				end
+				lastReloadTime = tick()
+
+				local extentsAngle = bolt:GetAttribute("ExtentsAngle") or Vector3.new(0, 0, 0)
+				local extents = bolt:GetAttribute("Extents")
+				local tweenService = game:GetService("TweenService")
+				if bolt.Weld.C0 == CFrame.new(0, 0, 0) and extents then
+					if bolt:FindFirstChild("BoltBack") then
+						bolt.BoltBack:Play()
+					end
+					local tweenInfo = TweenInfo.new(0.085, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
+					local goal = {
+						C0 = CFrame.new(extents) * CFrame.fromEulerAnglesXYZ(
+							math.rad(extentsAngle.X),
+							math.rad(extentsAngle.Y),
+							math.rad(extentsAngle.Z)
+						)
+					}
+					tweenService:Create(bolt.Weld, tweenInfo, goal):Play()
+				else
+					if bolt:FindFirstChild("BoltForward") then
+						bolt.BoltForward:Play()
+					end
+					local tweenInfo = TweenInfo.new(0.075, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
+					local goal = { C0 = CFrame.new(0, 0, 0) }
+					tweenService:Create(bolt.Weld, tweenInfo, goal):Play()
+
+					local ammo = localCharacter:FindFirstChild("Ammo")
+					if ammo and ammo:GetAttribute("Bullets") and ammo:GetAttribute("Bullets") > 0 then
+						for _, child in pairs(mag:GetChildren()) do
+							if child.Name == "Bullets" then
+								child.Transparency = 1
+							end
+						end
+						for _, child in pairs(ammo:GetChildren()) do
+							if child.Name == "Bullets" then
+								child.Transparency = 0
+							end
+						end
+						magInsert:FireServer(mag, freeHand)
+						gun:SetAttribute("Chambered", true)
+						if events:FindFirstChild("Chamber") then
+							events.Chamber:FireServer(true)
+						end
+					end
+				end
+			end
+			return
+		end
+
+		local magParent = mag.Parent
+		if magParent and magParent:FindFirstChild("Detach") and gunType ~= "Revolver" then
+			magParent.Detach.Playing = true
+		end
+
+		magEject:FireServer(mag.AssemblyLinearVelocity, mag.AssemblyAngularVelocity)
+
+		task.delay(0.2, function()
+			if mag then
+				mag.Transparency = 1
+			end
+		end)
+
+		local replicatedStorage = game:GetService("ReplicatedStorage")
+		local eventsFolder = replicatedStorage:FindFirstChild("Events")
+		if eventsFolder then
+			local grabMagEvent = eventsFolder:FindFirstChild("GrabMag")
+			if grabMagEvent then
+				local ammo = localCharacter:FindFirstChild("Ammo")
+				if ammo and ammo:GetAttribute("Bullets") and ammo:GetAttribute("Bullets") > 0 then
+					local guid = game:GetService("HttpService"):GenerateGUID(false)
+					local magSizeValue = config.MagSize.Value
+					local consumeMagValue = config:FindFirstChild("ConsumeMag") and config.ConsumeMag.Value
+					local ammoCount
+					if consumeMagValue then
+						ammoCount = 5
+					else
+						ammoCount = magSizeValue
+					end
+
+					grabMagEvent:FireServer(mag, ammoCount, freeHand, ammo, guid)
+
+					local spawnedMag = workspace.Items:WaitForChild(guid, 1)
+					if spawnedMag then
+						spawnedMag:SetAttribute("Debounce", nil)
+						local confirmMagEvent = eventsFolder:FindFirstChild("ConfirmMag")
+						if confirmMagEvent then
+							confirmMagEvent:FireServer(spawnedMag)
+						end
+
+						local magInsertedEvent = eventsFolder:FindFirstChild("MagInserted")
+						if magInsertedEvent then
+							magInsertedEvent:Fire(freeHand)
+						end
+						magInsert:FireServer(spawnedMag, freeHand)
+					end
+				end
+			else
+				local magInsertedEvent = eventsFolder:FindFirstChild("MagInserted")
+				if magInsertedEvent then
+					magInsertedEvent:Fire(freeHand)
+				end
+				magInsert:FireServer(mag, freeHand)
+			end
+		end
+
+		return
+	end
+
+	if reloading then return end
+
+	reloading = true
+	lastMagEject = tick()
+	magEject:FireServer()
+
+	local attachDelay = 0
+
+	if consumeMag then
+		if reloadedEvent then
+			reloadedEvent:Fire()
+		end
+	else
+		if reloadedEvent then
+			reloadedEvent:Fire(0)
+		end
+	end
+
+	if gun and gun:FindFirstChild("Parts") and gun.Parts:FindFirstChild("Mag") and gun:FindFirstAncestor(game.Players.LocalPlayer.Name) and gun:FindFirstChild("Events") and gun.Events:FindFirstChild("MagEject") and gun.Events:FindFirstChild("MagInsert") then
+		if gun.Parts.Mag:FindFirstChild("Attach") then
+			attachDelay = consumeMag and 0.5 or attachDelay
+			task.delay(attachDelay, function()
+				if mag and mag:FindFirstChild("Attach") then
+					mag.Attach.Playing = true
+				end
+			end)
+		end
+		magInsert:FireServer()
+		gun:SetAttribute("Chambered", true)
+		if events:FindFirstChild("Chamber") then
+			events.Chamber:FireServer(true)
+		end
+	end
+
+	if attachDelay > 0 then
+		task.wait(attachDelay * 1.5)
+	end
+
+	reloading = false
+end
+
+function bulletImpactSpam()
+    local isPressed = false
+	if vrService.VREnabled then
+		isPressed = game:GetService("UserInputService"):IsGamepadButtonDown(Enum.UserInputType.Gamepad1, Enum.KeyCode.ButtonA)
+	else
+		isPressed = game:GetService("UserInputService"):IsKeyDown(Enum.KeyCode.Q)
+	end
+    if not isPressed then return end
+    
+	local weapon = getHeldGun()
+	if not weapon then return end
+
+    pcall(function() gunammo = weapon:GetAttribute("Clip")
+    if gunammo == 1 then reload() end end)
+
+	local events = weapon:FindFirstChild("Events")
+	if not events then return end
+
+	local serverImpact = events:FindFirstChild("ServerImpact")
+	if not serverImpact then return end
+
+	local parts = weapon:FindFirstChild("Parts")
+	if not parts then return end
+
+	local barrel = parts:FindFirstChild("Barrel")
+	if not barrel then return end
+
+	local barrelCF = barrel.CFrame
+	local rayStart, rayDir
+
+	if vrService.VREnabled and localLeftArm then
+		rayStart = barrelCF.Position
+		rayDir = (localLeftArm.CFrame * CFrame.Angles(math.rad(-90), 0, 0)).LookVector * 3500
+	else
+		rayStart = workspace.CurrentCamera.CFrame.Position
+		rayDir = workspace.CurrentCamera.CFrame.LookVector * 3500
+	end
+
+	local raycastParams = RaycastParams.new()
+	raycastParams.FilterType = Enum.RaycastFilterType.Include
+
+	local filter = {}
+	local mapContent = workspace.Map:FindFirstChild("Content")
+	if mapContent then
+		table.insert(filter, mapContent)
+	end
+	if workspace:FindFirstChild("Items") then
+		table.insert(filter, workspace.Items)
+	end
+	for _, p in pairs(game.Players:GetPlayers()) do
+		if p ~= game.Players.LocalPlayer and p.Character then
+			local head = p.Character:FindFirstChild("Head")
+			local torso = p.Character:FindFirstChild("Torso")
+			if head then table.insert(filter, head) end
+			if torso then table.insert(filter, torso) end
+		end
+	end
+	raycastParams.FilterDescendantsInstances = filter
+
+	local raycastResult = workspace:Raycast(rayStart, rayDir, raycastParams)
+
+	local hitInstance = raycastResult and raycastResult.Instance
+	local hitPosition = raycastResult and raycastResult.Position or (rayStart + rayDir)
+
+	local lookVector = (hitPosition - barrelCF.Position).Unit
+	local distance = (hitPosition - barrelCF.Position).Magnitude
+	local travelTime = distance / 1000
+
+    serverImpact:FireServer(
+        barrelCF,
+        lookVector,
+        hitInstance,
+        hitInstance and (hitPosition - hitInstance.Position) or Vector3.new(0, 0, 0),
+        travelTime
+    )
+
+	game.ReplicatedStorage.Events.FireReplication:FireServer(weapon, game.Players.LocalPlayer, true)
+end
+
+game:GetService("RunService").Heartbeat:Connect(function()
+    localCharacter = game.Players.LocalPlayer.Character
+    if not localCharacter then return end
+    localRightArm = localCharacter:FindFirstChild("Right Arm")
+    localLeftArm = localCharacter:FindFirstChild("Left Arm")
+    if not localLeftArm or not localRightArm then return end
+
+    bulletImpactSpam()
+end)
